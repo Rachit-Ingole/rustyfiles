@@ -113,6 +113,8 @@ pub struct Prefs {
     pub left_centre: Option<u8>,
     /// The side islands are as tall as the middle one.
     pub side_tall: bool,
+    /// GNOME/Fedora-style split bar: pin left and right islands at the top edge, keep middle apps island at the bottom.
+    pub split_top_bar: bool,
     /// When true, side islands follow `size`; when false, they use `side_size`.
     pub side_same: bool,
     /// Independent side-island scale in percent (75..=150).
@@ -180,6 +182,7 @@ impl Prefs {
             apps_left: s.dock_apps_left,
             left_centre: s.dock_left_centre.then_some(s.dock_left_centre_space),
             side_tall: s.dock_side_tall,
+            split_top_bar: s.dock_split_top_bar,
             side_same: s.dock_side_same,
             side_size: s.dock_side_size,
             other_same: s.dock_other_same,
@@ -261,7 +264,7 @@ pub fn changes(old: &Prefs, new: &Prefs) -> Changes {
         monitors: old.all_monitors != new.all_monitors,
         apps: old.apps_where != new.apps_where || old.pins_left != new.pins_left || old.pins_main_only != new.pins_main_only || old.all_desktops != new.all_desktops || old.window_titles != new.window_titles,
         // (a new corner radius: the islands' windows take new regions and their glass new corners, as when their height changes)
-        side: old.side_tall != new.side_tall || old.radius != new.radius || old.edge_gap != new.edge_gap || old.position != new.position || old.apps_left != new.apps_left || old.left_centre != new.left_centre,
+        side: old.side_tall != new.side_tall || old.split_top_bar != new.split_top_bar || old.radius != new.radius || old.edge_gap != new.edge_gap || old.position != new.position || old.apps_left != new.apps_left || old.left_centre != new.left_centre,
         side_size: old.side_same != new.side_same || old.side_size != new.side_size,
         status: old.status != new.status || old.position != new.position,
         search: old.search != new.search || old.start_main_only != new.start_main_only || old.position != new.position,
@@ -496,7 +499,7 @@ impl Host {
         let (mon, area) = self.area_of(dock)?;
         let size = fitted_factor(&self.prefs, &mon, dock.id.is_home());
         let side_size = fitted_side_factor(&self.prefs, &mon, dock.id.is_home());
-        Some(geo_for(&mon, area, dock.widths, size, side_size, self.prefs.side_tall, self.prefs.apps_left, self.prefs.left_centre, self.prefs.position))
+        Some(geo_for(&mon, area, dock.widths, size, side_size, self.prefs.side_tall, self.prefs.split_top_bar, self.prefs.apps_left, self.prefs.left_centre, self.prefs.position))
     }
 
     /// The scale and the size factor a dock is drawn at.
@@ -562,11 +565,12 @@ fn secondary_area(monitor: MonitorInfo, edge: DockEdge, told: &[i32]) -> (Monito
 /// `apps_left`: the middle island beside the left one (the bottom edge only, issue 2004).
 /// `left_centre`: the left island this many design units before the middle one, the two centred together (the bottom edge only,
 /// issue 971).
-fn geo_for(mon: &MonitorInfo, area: Rect, widths: Widths, size: f32, side_size: f32, side_tall: bool, apps_left: bool, left_centre: Option<u8>, edge: DockEdge) -> Geo {
+fn geo_for(mon: &MonitorInfo, area: Rect, widths: Widths, size: f32, side_size: f32, side_tall: bool, split_top_bar: bool, apps_left: bool, left_centre: Option<u8>, edge: DockEdge) -> Geo {
     let scale = mon.scale();
     let unit = rf_win::dock::size::unit(scale, size);
     let side_unit = rf_win::dock::size::unit(scale, side_size);
     let islands = layout::islands_sized_on_edge(area, unit, side_unit, widths, side_tall || edge == DockEdge::Right, edge, apps_left, left_centre.map(f32::from));
+    let islands = if split_top_bar && edge == DockEdge::Bottom { layout::split_top_bar_islands(islands, mon.rect, scale) } else { islands };
     Geo {
         scale,
         unit,
@@ -1117,17 +1121,24 @@ pub fn request_layout(cx: &mut App) {
         let content = host.dock(id).map(|d| host.content_of(d));
         let Some(dock) = host.dock(id) else { continue };
         let Some(geo) = host.compute_geo(dock) else { continue };
+        let split = host.prefs.split_top_bar && edge == DockEdge::Bottom;
         if let Some(dock) = host.dock_mut(id) {
             if let Some(c) = content {
                 dock.content = c;
             }
             dock.geo = Some(geo);
-            let drop = side_drop_for(tall, layout::edge_axes(geo.glass(Kind::Left), edge).height(), geo.unit, geo.side_unit, &sq);
+            let drop = if split {
+                0
+            } else {
+                side_drop_for(tall, layout::edge_axes(geo.glass(Kind::Left), edge).height(), geo.unit, geo.side_unit, &sq)
+            };
             dock.side_drop = drop;
             for p in &dock.placed {
                 let pl = geo.placement(p.kind);
                 let own = p.kind != Kind::Middle;
                 if own {
+                    p.glass.borrow_mut().set_merged(split);
+                    p.glass.borrow_mut().set_opacity_zero(split);
                     p.glass.borrow_mut().set_shape(lowered_on_edge(pl.glass_in_window(), drop, edge));
                 }
                 jobs.push(Job { hwnd: p.hwnd, window: pl.window, parts: own.then(|| side_parts(&pl, geo.side_unit, drop, edge)) });
@@ -1153,6 +1164,7 @@ pub fn request_layout(cx: &mut App) {
     super::corners::refresh(cx);
     super::gaps::refresh(cx);
     super::band_backdrop::refresh(cx);
+    sync_top_strip(cx);
 }
 
 /// A middle island's frame of the animation: where its glass is inside its window (device px) and which parts of the window take the
@@ -1223,13 +1235,30 @@ fn apply_visibility(mon: MonId, cx: &mut App) {
     let Some(dock) = host.dock(mon) else { return };
     let visible = !dock.fullscreen && !dock.tucked;
     let for_fullscreen = dock.fullscreen;
-    // (a slide left to run hides and puts back the islands itself)
-    let hwnds: Vec<isize> = if leaving { Vec::new() } else { dock.placed.iter().map(|p| p.hwnd).collect() };
+    let split = host.prefs.split_top_bar && host.prefs.position == DockEdge::Bottom;
+    // (a slide left to run hides and puts back the islands itself; in split top bar mode, left/right stay visible unless fullscreen)
+    let hwnds: Vec<isize> = if leaving {
+        Vec::new()
+    } else if split {
+        dock.placed.iter().filter(|p| p.kind == Kind::Middle).map(|p| p.hwnd).collect()
+    } else {
+        dock.placed.iter().map(|p| p.hwnd).collect()
+    };
+    let top_hwnds: Vec<isize> = if split {
+        dock.placed.iter().filter(|p| p.kind != Kind::Middle).map(|p| p.hwnd).collect()
+    } else {
+        Vec::new()
+    };
     let home: Vec<(isize, Rect)> = if stopped == Some(true) { island_windows(dock) } else { Vec::new() };
     let panel_here = host.active_dock().id == mon;
     on_message_loop(cx, move || {
         // (hidden before they are put back: a slide away stopped by a full-screen program moved the islands back while they were
         // still shown, and the dock flashed up at its place for a frame before it went (issue 2718))
+        if for_fullscreen {
+            for h in &top_hwnds {
+                island::set_visible(*h, false);
+            }
+        }
         if !visible {
             for h in &hwnds {
                 island::set_visible(*h, false);
@@ -1237,6 +1266,11 @@ fn apply_visibility(mon: MonId, cx: &mut App) {
         }
         for (h, r) in home {
             island::place(h, r);
+        }
+        if !for_fullscreen {
+            for h in &top_hwnds {
+                island::set_visible(*h, true);
+            }
         }
         if visible {
             for h in hwnds {
@@ -1254,12 +1288,33 @@ fn apply_visibility(mon: MonId, cx: &mut App) {
     super::corners::refresh(cx);
     super::gaps::refresh(cx);
     super::band_backdrop::refresh(cx);
+    sync_top_strip(cx);
+}
+
+/// Syncs the full-width GNOME/Fedora-style top bar strip (`top_strip.rs`) behind the `left` and `right` islands.
+fn sync_top_strip(cx: &mut App) {
+    let Some(host) = cx.try_global::<Host>() else { return };
+    let home = host.home();
+    let Some((mon, _)) = host.area_of(home) else { return };
+    let side_factor = fitted_side_factor(&host.prefs, &mon, true);
+    let fullscreen = home.fullscreen;
+    let dark = cx.try_global::<Env>().is_none_or(|e| e.dark);
+    let left_hwnd = home.placed_of(Kind::Left).map(|p| p.hwnd);
+    let right_hwnd = home.placed_of(Kind::Right).map(|p| p.hwnd);
+    let mon_rect = mon.rect;
+    let scale = mon.scale();
+    cx.defer(move |cx| {
+        super::top_strip::sync(mon_rect, scale, side_factor, dark, fullscreen, [left_hwnd, right_hwnd], cx);
+    });
 }
 
 /// Per-monitor inputs for the maximised-dock backdrop animator (`band_backdrop.rs`).
 /// Returns `None` when the host is missing or the backdrop setting is `Off` so `refresh` can retract cleanly (issue 1065).
 pub(super) fn backdrop_inputs(cx: &App) -> Option<Vec<super::band_backdrop::MonInput>> {
     let host = cx.try_global::<Host>()?;
+    if host.prefs.split_top_bar && host.prefs.position == DockEdge::Bottom {
+        return None;
+    }
     let plain = host.prefs.effective_plain();
     let style = match host.prefs.maximized_backdrop {
         crate::settings::DockMaximizedBackdrop::Off => return None,
@@ -1529,6 +1584,7 @@ fn publish_env(scale: f32, cx: &mut App) {
     if changed {
         cx.refresh_windows();
         super::band_backdrop::refresh(cx);
+    sync_top_strip(cx);
     }
 }
 
@@ -1590,6 +1646,20 @@ pub(super) fn apply_secondary_bands(cx: &mut App) {
 fn apply_home_reserve(cx: &mut App) {
     let Some(host) = cx.try_global::<Host>() else { return };
     let Some(system) = host.system.as_ref() else { return };
+    let split = host.prefs.split_top_bar && host.prefs.position == DockEdge::Bottom;
+    if split {
+        // Reserve the slim top strip natively through shellguard's work-area owner (zero fighting/bouncing).
+        system.reserve_on(None, host.prefs.position);
+        let top_h = host.area().map_or(0, |(m, _)| {
+            let side_factor = fitted_side_factor(&host.prefs, &m, true);
+            super::top_strip::bar_height_px(m.scale(), side_factor)
+        });
+        rf_win::taskbar_hide::set_top_reserve_px(top_h);
+        crate::shell::taskbar_hide::band_changed(None, cx);
+        crate::shell::live::layout_changed(cx);
+        return;
+    }
+    rf_win::taskbar_hide::set_top_reserve_px(0);
     let band = if host.prefs.reserves() {
         // the band is the dock's own height and margins: it follows the size (and any enlarged side islands) too
         let (unit, side_unit) = host.area().map_or((1.0, 1.0), |(m, _)| {
@@ -1706,6 +1776,7 @@ fn recover_glass_after_wake(cx: &mut App) {
         let _ = rf_win::dock::band_backdrop::recover_after_wake();
     });
     super::band_backdrop::refresh(cx);
+    sync_top_strip(cx);
     cx.spawn(async move |cx| {
         cx.background_executor().timer(WAKE_RETRY_DELAY).await;
         cx.update(|cx| {
@@ -1717,6 +1788,7 @@ fn recover_glass_after_wake(cx: &mut App) {
                     let _ = rf_win::dock::band_backdrop::recover_after_wake();
                 });
                 super::band_backdrop::refresh(cx);
+    sync_top_strip(cx);
             }
         });
     })
@@ -1817,6 +1889,7 @@ fn sync_docks_inner(cx: &mut App, force_refresh: bool) -> Vec<MonId> {
     super::corners::refresh(cx);
     super::gaps::refresh(cx);
     super::band_backdrop::refresh(cx);
+    sync_top_strip(cx);
     moved
 }
 
@@ -2200,8 +2273,20 @@ fn slide_tuck(mon: MonId, cx: &mut App) {
     let active = cx.try_global::<Host>().map(|h| h.active_dock().id);
     let Some(host) = host_mut(cx) else { return };
     let edge = host.prefs.position;
+    let split = host.prefs.split_top_bar && edge == DockEdge::Bottom;
     let screen = host.dock(mon).map(|d| host.area_of(d).map_or(d.monitor.rect, |(m, _)| m.rect));
-    let wins = host.dock(mon).map(island_windows).unwrap_or_default();
+    let wins = host
+        .dock(mon)
+        .map(|d| {
+            let all = island_windows(d);
+            if split {
+                let mid_hwnd = d.placed.iter().find(|p| p.kind == Kind::Middle).map(|p| p.hwnd);
+                all.into_iter().filter(|(h, _)| Some(*h) == mid_hwnd).collect()
+            } else {
+                all
+            }
+        })
+        .unwrap_or_default();
     // Past this monitor's edge may be another monitor's screen: there the islands would stand on the neighbour for the
     // slide's length, so the dock goes at once, as without the slide.
     let others: Vec<Rect> = if on { monitors::displays().iter().map(|d| d.info.rect).filter(|r| Some(*r) != screen).collect() } else { Vec::new() };
@@ -2247,6 +2332,7 @@ fn slide_tuck(mon: MonId, cx: &mut App) {
     super::gaps::refresh(cx);
     // The one bar follows the dock. It goes as the dock tucks away and stands again as the dock comes up.
     super::band_backdrop::refresh(cx);
+    sync_top_strip(cx);
     // (the minimize targets follow the dock's away state at once, slide or no slide (issue 2759))
     let middle = host_mut(cx).and_then(|h| h.dock_mut(mon)).and_then(|d| d.middle.take());
     if let Some(middle) = middle {
@@ -2278,7 +2364,12 @@ fn slide_tuck(mon: MonId, cx: &mut App) {
                     return false;
                 }
                 // (the places are read again each frame: a new layout during the slide is followed)
-                let wins = island_windows(dock);
+                let wins: Vec<(isize, Rect)> = if split {
+                    let mid_hwnd = dock.placed.iter().find(|p| p.kind == Kind::Middle).map(|p| p.hwnd);
+                    island_windows(dock).into_iter().filter(|(h, _)| Some(*h) == mid_hwnd).collect()
+                } else {
+                    island_windows(dock)
+                };
                 let done = t >= (if down { HIDE_FOR } else { SHOW_FOR }) + STAGGER;
                 if done {
                     dock.sliding = false;
@@ -2372,7 +2463,11 @@ fn autohide_step(cx: &mut App) -> bool {
             // A dock without geometry counts as not covered: it must not tuck itself, let alone all docks.)
             let covered = !for_windows
                 || d.geo.as_ref().is_some_and(|g| {
-                    rf_win::dock::covered::window_over(&[g.islands.left, g.islands.middle, g.islands.right])
+                    if host.prefs.split_top_bar && host.prefs.position == DockEdge::Bottom {
+                        rf_win::dock::covered::window_over(&[g.islands.middle])
+                    } else {
+                        rf_win::dock::covered::window_over(&[g.islands.left, g.islands.middle, g.islands.right])
+                    }
                 });
             // (only the dock of the monitor the search is on comes up with it)
             let searching = search.is_some_and(|(x, y)| x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom);
@@ -2751,6 +2846,7 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
     host.settings_stamp = stamp;
     let ch = changes(&host.prefs, &new);
     let popup_changed = host.prefs.popup_no_glass != new.popup_no_glass;
+    let split_changed = host.prefs.split_top_bar != new.split_top_bar;
     // (no island watches the app's theme: the dock is drawn again when it follows the theme or just stopped)
     // (nor is the other monitors' size part of the home environment, whose change is what redraws the views)
     let repaint = host.prefs.app_theme
@@ -2866,6 +2962,16 @@ fn apply_reloaded(fresh: Option<Settings>, stamp: Option<SystemTime>, cx: &mut A
         // the side islands are as tall as the dock now, or as low as they were: the islands are placed again, and the windows are
         // looked at again (a window beside the middle island lies under a tall side island: `full_glass_span_on`)
         request_layout(cx);
+        if split_changed {
+            apply_reserve(cx);
+            for right in right_islands(cx) {
+                right.update(cx, |v, cx| v.drives_changed(cx));
+            }
+            for island in left_islands(cx) {
+                island.update(cx, |v, cx| v.search_setting_changed(cx));
+            }
+            super::band_backdrop::refresh(cx);
+        }
         super::thin::task_changed();
         // (a new corner radius: every island's glass is given it)
         let ids: Vec<MonId> = cx.try_global::<Host>().map(|h| h.docks.iter().map(|d| d.id).collect()).unwrap_or_default();
@@ -3002,6 +3108,8 @@ pub fn shutdown(cx: &mut App) {
     super::gaps::stop(cx);
     super::bin_feed::stop(cx);
     super::band_backdrop::stop(cx);
+    rf_win::taskbar_hide::set_top_reserve_px(0);
+    super::top_strip::stop(cx);
     super::hyperisland::stop(cx);
     let mut host = cx.remove_global::<Host>();
     // the news the Settings page read about the parts goes with the dock
@@ -3131,7 +3239,7 @@ pub fn run(messages: Option<UnboundedReceiver<String>>, cx: &mut App) {
 
     let lines = super::right::clock_lines(super::right::clock_seconds_on(cx), cx);
     let widths = Widths { left: plan::left_width(None), middle: plan::middle_width_at_rest(2, 0), right: plan::right_width(&lines) };
-    let geo = geo_for(&monitor, area, widths, size, side_size, prefs.side_tall, prefs.apps_left, prefs.left_centre, prefs.position);
+    let geo = geo_for(&monitor, area, widths, size, side_size, prefs.side_tall, prefs.split_top_bar, prefs.apps_left, prefs.left_centre, prefs.position);
 
     let mut home = Dock {
         id: MonId::HOME,

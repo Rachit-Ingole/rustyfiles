@@ -44,6 +44,7 @@ mod app_menu;
 mod backdrop;
 mod band_backdrop;
 mod snow_strip;
+mod top_strip;
 mod bin_feed;
 pub(crate) mod cal_feed;
 mod cal_view;

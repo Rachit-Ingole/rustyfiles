@@ -30,6 +30,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use rf_shellguard::statefile::{self, ShellStateFile};
 use rf_shellguard::tbctl::{Controller, HideWorld, Status};
 use rf_shellguard::tbwork::DockEdge;
+pub use rf_shellguard::tbwork::set_top_reserve_px;
 use rf_shellguard::tbmodel::{LiveWindow, MonitorGeom, Refusal, Target};
 use crate::dock::layout::Rect;
 use rf_shellguard::win::tbwin;

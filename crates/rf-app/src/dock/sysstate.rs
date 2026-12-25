@@ -58,7 +58,7 @@ pub fn start(right: Entity<RightIsland>, cx: &mut App) {
         let right = right.clone();
         cx.spawn(async move |cx| {
             loop {
-                cx.background_executor().timer(std::time::Duration::from_secs(30)).await;
+                cx.background_executor().timer(std::time::Duration::from_millis(750)).await;
                 let now = cx.background_executor().spawn(async { rf_win::sysstatus::power::read() }).await;
                 let changed = cx.update(|cx| {
                     let before = cx.try_global::<SysState>().map(|s| s.battery);

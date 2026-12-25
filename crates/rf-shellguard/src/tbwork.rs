@@ -25,6 +25,20 @@
 
 use crate::statefile::WorkAreaRec;
 use crate::tbmodel::{MonitorGeom, WorkChange};
+use std::sync::atomic::{AtomicI32, Ordering};
+
+/// Optional top-edge reservation in device px (used by GNOME/Fedora-style `dock_split_top_bar`).
+static TOP_RESERVE_PX: AtomicI32 = AtomicI32::new(0);
+
+/// Sets the primary monitor's top-edge reservation in device px (`0` disables it).
+pub fn set_top_reserve_px(px: i32) {
+    TOP_RESERVE_PX.store(px.max(0), Ordering::SeqCst);
+}
+
+/// Returns the primary monitor's top-edge reservation in device px.
+pub fn top_reserve_px() -> i32 {
+    TOP_RESERVE_PX.load(Ordering::SeqCst)
+}
 
 /// The edge occupied by the dock, independently of the hidden Explorer taskbar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -133,7 +147,14 @@ pub fn target_for_monitor(monitor: [i32; 4], primary: bool, band: Option<i32>, o
 
 pub fn target_for_monitor_on(monitor: [i32; 4], primary: bool, band: Option<i32>, other: Option<i32>, edge: DockEdge) -> [i32; 4] {
     let thickness = if primary { band } else { other };
-    thickness.map_or(monitor, |t| monitor_less_band_on(monitor, t, edge))
+    let mut r = thickness.map_or(monitor, |t| monitor_less_band_on(monitor, t, edge));
+    if primary {
+        let top = top_reserve_px();
+        if top > 0 {
+            r[1] = (r[1] + top).min(r[3] - 1);
+        }
+    }
+    r
 }
 
 /// A work area that is `strip_only` with a band cut from its bottom edge: the other three edges agree and the bottom is above the

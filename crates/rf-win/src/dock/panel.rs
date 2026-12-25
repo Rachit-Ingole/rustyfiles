@@ -45,10 +45,21 @@ impl PanelId {
 /// island, whatever the screen).
 pub fn place(glass: Rect, size: (f32, f32), scale: f32, side: Side, work: Rect) -> Rect {
     let w = px(size.0, scale).clamp(1, work.width().max(1));
-    let room = (glass.top - px(GAP, scale) - work.top).max(1);
-    let h = px(size.1, scale).clamp(1, room);
-    let bottom = glass.top - px(GAP, scale);
-    let top = (bottom - h).max(work.top);
+    let gap = px(GAP, scale);
+    // When the island sits in the top half of the screen (GNOME/Fedora-style top strip), open panels downward below it.
+    let at_top = (glass.top - work.top) < (work.bottom - glass.bottom);
+    let (top, h) = if at_top {
+        let room = (work.bottom - (glass.bottom + gap)).max(1);
+        let h = px(size.1, scale).clamp(1, room);
+        let top = (glass.bottom + gap).min((work.bottom - h).max(work.top));
+        (top, h)
+    } else {
+        let room = (glass.top - gap - work.top).max(1);
+        let h = px(size.1, scale).clamp(1, room);
+        let bottom = glass.top - gap;
+        let top = (bottom - h).max(work.top);
+        (top, h)
+    };
     let wanted = match side {
         Side::Left => glass.left,
         Side::Right => glass.right - w,
@@ -96,7 +107,7 @@ pub fn clear_of_islands(panel: Rect, others: &[Rect], scale: f32, work: Rect, ed
         DockEdge::Bottom => {
             let bottom = others
                 .iter()
-                .filter(|o| o.width() > 0 && o.height() > 0 && o.left < panel.right && o.right > panel.left)
+                .filter(|o| o.width() > 0 && o.height() > 0 && o.left < panel.right && o.right > panel.left && o.top < panel.bottom && o.bottom > panel.top)
                 .map(|o| o.top - gap)
                 .fold(panel.bottom, i32::min)
                 .max(work.top + 1);

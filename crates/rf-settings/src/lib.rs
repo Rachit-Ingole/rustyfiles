@@ -2260,6 +2260,9 @@ pub struct Settings {
     /// The left and the right island are as tall as the middle one (off: they are lower, as they always were). While the dock is thin
     /// under a maximised window all three are the thin height either way.
     pub dock_side_tall: bool,
+    /// GNOME/Fedora-style split bar: keep the left and right islands pinned at the top edge while the middle apps island stays at the
+    /// bottom edge (and auto-hides on its own when `dock_autohide` is enabled). Only applies when `dock_position` is bottom.
+    pub dock_split_top_bar: bool,
     /// When on (default), the left and right islands follow `dock_size`; when off, they use `dock_side_size` independently.
     pub dock_side_same: bool,
     /// Independent scale for the left and right islands in percent (75..=150; used when `dock_side_same` is false).
@@ -3087,6 +3090,7 @@ impl Default for Settings {
             dock_status_hidden: Vec::new(),
             dock_language_hint: false,
             dock_side_tall: false,
+            dock_split_top_bar: false,
             dock_side_same: true,
             dock_side_size: 100,
             dock_other_same: true,

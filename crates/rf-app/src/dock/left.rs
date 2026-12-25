@@ -728,12 +728,13 @@ impl Render for LeftIsland {
         // (issue 907: "Start only on the main screen" leaves the button off the other screens' docks, the vertical dock aside)
         let show_logo = vertical || self.mon.is_home() || plan::secondary_logo(shown);
         let button = vertical || shown == Some(Search::Button);
+        let search_h = if cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_split_top_bar && s.dock_position.edge() == rf_win::dock::layout::DockEdge::Bottom) { 24.0 } else { plan::SEARCH_H };
         let search = shown.is_some().then(|| h_flex()
             .id("dock-search")
             .when(!vertical && show_logo, |d| d.ml(px(plan::LOGO_GAP * k)))
             .when(vertical, |d| d.mt(px(plan::LOGO_GAP * k)))
             .w(px(if button { plan::SEARCH_BUTTON } else { plan::SEARCH_W } * k))
-            .h(px(if button { plan::SEARCH_BUTTON } else { plan::SEARCH_H } * k))
+            .h(px(if button { plan::SEARCH_BUTTON } else { search_h } * k))
             .when(!button, |d| d.px(px(plan::FIELD_PAD_X * k)).gap(px(plan::FIELD_GAP * k)))
             .items_center()
             .when(button, |d| d.justify_center())
@@ -741,7 +742,7 @@ impl Render for LeftIsland {
             .bg(pal.field_fill().hsla())
             .relative()
             // the New Year's frost (seasonal.rs)
-            .when(crate::seasonal::on_dock(cx), |d| d.child(crate::seasonal::frost(if button { plan::SEARCH_BUTTON } else { plan::SEARCH_H } * k / 2.0, pal.mix < 0.5)))
+            .when(crate::seasonal::on_dock(cx), |d| d.child(crate::seasonal::frost(if button { plan::SEARCH_BUTTON } else { search_h } * k / 2.0, pal.mix < 0.5)))
             // (away: the panel's field stands in its place, same size, same look, with the keyboard; this one keeps its room, so the
             // weather does not move, and takes the press for the panel's field, which lies under this window: the text cursor over it,
             // and a press gives the keyboard to the panel's field and does not close the panel)

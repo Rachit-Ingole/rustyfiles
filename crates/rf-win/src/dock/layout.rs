@@ -272,6 +272,21 @@ pub fn islands_sized_on_edge(work: Rect, scale: f32, side_scale: f32, widths: Wi
     }
 }
 
+/// Logical height of the slim GNOME/Fedora top bar strip.
+pub const TOP_STRIP_HEIGHT: f32 = 28.0;
+
+/// GNOME/Fedora-style split bar: pin the `left` and `right` islands flush to the top of `monitor` at the slim strip height
+/// while keeping `middle` at the bottom.
+pub fn split_top_bar_islands(islands: Islands, monitor: Rect, scale: f32) -> Islands {
+    let h = px(TOP_STRIP_HEIGHT, scale).max(24);
+    let move_top = |r: Rect| Rect::new(r.left, monitor.top, r.right, monitor.top + h);
+    Islands {
+        left: move_top(islands.left),
+        middle: islands.middle,
+        right: move_top(islands.right),
+    }
+}
+
 /// An island's window and the glass inside it, device px, screen coordinates. The window is bigger than the glass: the margin holds the
 /// shadow and, for the middle island, what grows out of the glass and the room for it to widen. The margin is transparent and lets
 /// the pointer through (see `hit`).

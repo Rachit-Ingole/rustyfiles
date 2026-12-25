@@ -113,7 +113,9 @@ const LANG_ROUND: Duration = Duration::from_secs(10);
 
 impl RightIsland {
     pub fn new(glass: Rc<RefCell<IslandGlass>>, mon: MonId, lines: ClockLines, content: Content, cx: &mut Context<Self>) -> Self {
-        let reported = if mon.is_home() { plan::right_width(&lines) } else { plan::right_width_secondary(plan::clock_width(&lines), content.bell) };
+        let split = cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_split_top_bar && s.dock_position.edge() == rf_win::dock::layout::DockEdge::Bottom);
+        let clock_cut = if split { plan::clock_width(&lines) + plan::RIGHT_SEP_GAP } else { 0.0 };
+        let reported = if mon.is_home() { (plan::right_width(&lines) - clock_cut).max(plan::BUTTON) } else { (plan::right_width_secondary(plan::clock_width(&lines), content.bell) - clock_cut).max(plan::BUTTON) };
         // The island's own safe-removal button (and Windows Security, beside the network and volume
         // symbols, as ours and not as Windows' notification icons, which reach a taskbar that is not Explorer's only by luck). It is
         // there while a removable drive holds a volume and opens OUR panel with the drives (`eject_view.rs`). The drives are read
@@ -444,10 +446,12 @@ impl RightIsland {
             let clock = plan::vertical_height(&self.lines, plan::vertical_room(super::host::side_height_on(self.mon, cx))).max(plan::CLOCK_H);
             return 2.0 * plan::SIDE_PAD + status + clock + self.tray_extra + if self.content.bell { plan::RIGHT_GAP + plan::BUTTON } else { 0.0 } + if self.mon.is_home() && show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 };
         }
+        let split = cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_split_top_bar && s.dock_position.edge() == rf_win::dock::layout::DockEdge::Bottom);
+        let clock_cut = if split { plan::clock_width(&self.lines) + plan::RIGHT_SEP_GAP } else { 0.0 };
         if self.mon.is_home() {
-            plan::right_width_with(&self.lines, &self.status_widths(cx)) + self.tray_extra + if show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 }
+            (plan::right_width_with(&self.lines, &self.status_widths(cx)) - clock_cut).max(plan::BUTTON) + self.tray_extra + if show_desktop_on(cx) { plan::SHOW_DESKTOP_EXTRA } else { 0.0 }
         } else {
-            plan::right_width_secondary(plan::clock_width(&self.lines), self.content.bell)
+            (plan::right_width_secondary(plan::clock_width(&self.lines), self.content.bell) - clock_cut).max(plan::BUTTON)
         }
     }
 
@@ -1014,7 +1018,7 @@ fn own_notifications(cx: &App) -> bool {
 }
 
 /// What a click on the clock does: our calendar, or Windows' notification centre and calendar (Win+N) as before.
-fn open_calendar(mon: MonId, cx: &mut App) {
+pub(super) fn open_calendar(mon: MonId, cx: &mut App) {
     if own_calendar(cx) {
         super::panel::toggle_calendar_on(mon, cx);
     } else {
@@ -1440,7 +1444,7 @@ impl Render for RightIsland {
                 .when(!buttons.is_empty(), |d| {
                     d.child(div().when(!vertical, |d| d.ml(px(plan::RIGHT_SEP_GAP * k)).w(px(rf_win::dock::layout::SEPARATOR_WIDTH * k)).h(px(plan::RIGHT_SEP_HEIGHT * k))).when(vertical, |d| d.mt(px(plan::RIGHT_SEP_GAP * k)).h(px(rf_win::dock::layout::SEPARATOR_WIDTH * k)).w(px(plan::RIGHT_SEP_HEIGHT * k))).bg(pal.separator().hsla()))
                 })
-                .child(clock)
+                .when(!cx.try_global::<crate::settings::Settings>().is_some_and(|s| s.dock_split_top_bar && s.dock_position.edge() == rf_win::dock::layout::DockEdge::Bottom), |d| d.child(clock))
                 .when(self.content.bell, |d| {
                     d.child(
                         div()
